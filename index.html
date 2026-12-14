@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#05060f" />
+  <meta name="description" content="Nebula Strike — a fast, free HTML5 space shooter you can play right in your browser." />
+  <title>Nebula Strike — HTML5 Space Shooter</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23070a18'/%3E%3Cpath d='M32 12l10 28-10-6-10 6z' fill='%237df9ff'/%3E%3C/svg%3E" />
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      background: radial-gradient(120% 90% at 50% 0%, #0b1230 0%, #05060f 55%, #02030a 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      overscroll-behavior: none;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    canvas {
+      display: block;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-tap-highlight-color: transparent;
+      cursor: crosshair;
+      background: #05060f;
+      border-radius: 10px;
+      box-shadow: 0 0 70px rgba(70, 130, 255, .18), 0 0 0 1px rgba(120, 180, 255, .08);
+    }
+    @media (max-width: 560px), (max-height: 700px) {
+      canvas { border-radius: 0; box-shadow: none; }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="game" width="480" height="800" aria-label="Nebula Strike space shooter. Move with mouse, touch, or WASD. Auto-fire is always on."></canvas>
+  <script src="game.js" defer></script>
+</body>
+</html>
