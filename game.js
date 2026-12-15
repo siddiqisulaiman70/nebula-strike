@@ -113,6 +113,8 @@ const Sound = (() => {
     shield: () => tone(300, 900, 'sine', 0.22, 0.045),
     hurt: () => tone(220, 60, 'sawtooth', 0.35, 0.06),
     wave: () => { tone(440, 660, 'square', 0.12, 0.03); tone(660, 990, 'square', 0.14, 0.02); },
+    level: () => { tone(620, 930, 'sine', 0.12, 0.04); tone(930, 1400, 'sine', 0.16, 0.035); },
+    surge: () => { tone(170, 330, 'sawtooth', 0.22, 0.035); tone(330, 220, 'square', 0.16, 0.02); },
     over: () => { tone(330, 220, 'sawtooth', 0.4, 0.06); tone(220, 70, 'sawtooth', 0.6, 0.05); },
     start: () => tone(520, 1040, 'square', 0.14, 0.035),
   };
@@ -202,12 +204,17 @@ const G = {
   lives: 3,
   wave: 1,
   kills: 0,
+  weaponLevel: 1,
+  weaponXp: 0,
+  elapsed: 0,
+  surgeT: 10,
   spawnT: 0.9,
   shake: 0,
   flash: 0,
   overT: 0,
   newBest: false,
   banner: null,
+  bannerQueue: [],
   player: null,
   bullets: [],
   ebullets: [],
@@ -228,6 +235,20 @@ const ENEMY = {
   shooter: { hp: 2, r: 17, speed: 80,  score: 30, color: '#a06bff' },
   tank:    { hp: 6, r: 24, speed: 52,  score: 60, color: '#3fe0b0' },
 };
+
+const XP_VALUE = { drone: 1, zig: 2, shooter: 2, tank: 4 };
+
+const WEAPON = [
+  null,
+  { xp: 0,  interval: 0.150, name: 'SINGLE CANNON',    shots: [[0, 0]] },
+  { xp: 10, interval: 0.140, name: 'TWIN CANNONS',     shots: [[-7, 0], [7, 0]] },
+  { xp: 24, interval: 0.130, name: 'TRIPLE CANNON',    shots: [[0, 0], [-9, 0], [9, 0]] },
+  { xp: 44, interval: 0.120, name: 'SPREAD CANNONS',   shots: [[-5, 0], [5, 0], [-14, -0.13], [14, 0.13]] },
+  { xp: 70, interval: 0.105, name: 'FIVE-WAY BARRAGE', shots: [[0, 0], [-9, 0], [9, 0], [-16, -0.22], [16, 0.22]] },
+];
+const MAX_WEAPON = WEAPON.length - 1;
+const shipScale = () => 1 + (G.weaponLevel - 1) * 0.085;
+const shipRadius = () => 14 + (G.weaponLevel - 1) * 1.1;
 
 const BTN = {
   pause: { x: W - 96, y: 14, w: 38, h: 38 },
@@ -350,12 +371,17 @@ function startGame() {
   G.lives = 3;
   G.wave = 1;
   G.kills = 0;
+  G.weaponLevel = 1;
+  G.weaponXp = 0;
+  G.elapsed = 0;
+  G.surgeT = 10;
   G.spawnT = 0.7;
   G.shake = 0;
   G.flash = 0;
   G.overT = 0;
   G.newBest = false;
-  G.banner = { text: 'WAVE 1', t: 1.8 };
+  G.banner = { text: 'WAVE 1', sub: 'KILL TO UPGRADE YOUR SHIP', t: 2.2, total: 2.2, color: '#dff8ff' };
+  G.bannerQueue.length = 0;
   G.bullets.length = 0;
   G.ebullets.length = 0;
   G.enemies.length = 0;
@@ -382,30 +408,67 @@ function gameOver() {
   Sound.sfx.over();
 }
 
-function spawnEnemy() {
+function spawnEnemy(yOffset = 0, forcedType = null) {
   const pool = ['drone', 'drone', 'drone', 'drone'];
   if (G.wave >= 2) pool.push('zig', 'zig');
   if (G.wave >= 3) pool.push('shooter');
   if (G.wave >= 4) pool.push('tank');
   if (G.wave >= 6) pool.push('zig', 'shooter');
 
-  const type = pool[Math.floor(Math.random() * pool.length)];
+  const type = forcedType || pool[Math.floor(Math.random() * pool.length)];
   const cfg = ENEMY[type];
-  const bonus = G.wave >= 7 ? 1 : 0;
-  const hp = cfg.hp + bonus;
+  const hpBonus = Math.min(6, Math.floor((G.wave - 1) / 2) + Math.floor(G.elapsed / 45));
+  const hp = cfg.hp + hpBonus;
 
   G.enemies.push({
     type,
     x: rand(cfg.r + 14, W - cfg.r - 14),
-    y: -cfg.r - 10,
+    y: -cfg.r - 10 - yOffset,
     hp,
     maxHp: hp,
     r: cfg.r,
     t: 0,
     phase: rand(0, TAU),
-    shootT: rand(1.2, 2.2),
+    shootT: rand(1.2, 2.2) / (1 + Math.min(0.5, G.wave * 0.025)),
     hoverY: rand(110, 250),
   });
+}
+
+function showBanner(text, sub, dur = 1.8, color = '#dff8ff') {
+  const b = { text, sub: sub || '', t: dur, total: dur, color };
+  if (!G.banner) G.banner = b;
+  else if (G.bannerQueue.length < 6) G.bannerQueue.push(b);
+}
+
+function addWeaponXp(amount) {
+  if (G.weaponLevel >= MAX_WEAPON) return false;
+  G.weaponXp += amount;
+  let leveled = false;
+  while (G.weaponLevel < MAX_WEAPON && G.weaponXp >= WEAPON[G.weaponLevel + 1].xp) {
+    G.weaponLevel++;
+    leveled = true;
+  }
+  if (!leveled) return false;
+
+  const p = G.player;
+  if (p) {
+    p.r = shipRadius();
+    addText(p.x, p.y - 42, 'WEAPON UP!', '#7df9ff');
+    burst(p.x, p.y, '#7df9ff', 28, 260);
+  }
+  showBanner('WEAPON LV ' + G.weaponLevel, WEAPON[G.weaponLevel].name, 2.0, '#7df9ff');
+  Sound.sfx.level();
+  G.shake = Math.max(G.shake, 8);
+  return true;
+}
+
+function spawnSurge() {
+  G.surgeT = rand(14, 22) * Math.max(0.72, 1 - G.wave * 0.012);
+  const n = 3 + Math.min(3, Math.floor(G.wave / 4));
+  for (let i = 0; i < n; i++) spawnEnemy(i * 56 + rand(0, 18));
+  if (G.wave >= 5) spawnEnemy(n * 56 + 24, 'tank');
+  showBanner('SURGE', 'ENEMIES INCOMING', 1.4, '#ff8fb1');
+  Sound.sfx.surge();
 }
 
 function shootAimed(enemy, spread, speed) {
@@ -453,21 +516,27 @@ function killEnemy(index) {
   burst(e.x, e.y, cfg.color, e.type === 'tank' ? 26 : 14, e.type === 'tank' ? 280 : 180);
   G.shake = Math.max(G.shake, e.type === 'tank' ? 12 : 4);
   Sound.sfx.boom();
-  if (Math.random() < 0.1) spawnPickup(e.x, e.y);
+  if (Math.random() < 0.14) spawnPickup(e.x, e.y);
   G.kills++;
+  addWeaponXp(XP_VALUE[e.type] || 1);
   if (G.kills % 12 === 0) {
     G.wave++;
-    G.banner = { text: 'WAVE ' + G.wave, t: 1.8 };
+    showBanner('WAVE ' + G.wave, 'ENEMIES INCOMING', 1.8);
     Sound.sfx.wave();
   }
 }
 
-function spawnPickup(x, y) {
+function spawnPickup(x, y, forcedType) {
+  let type = forcedType;
+  if (!type) {
+    const roll = Math.random();
+    type = roll < 0.45 ? 'rapid' : roll < 0.75 ? 'shield' : 'core';
+  }
   G.pickups.push({
     x: clamp(x, 30, W - 30),
     y,
     r: 13,
-    type: Math.random() < 0.55 ? 'rapid' : 'shield',
+    type,
     t: 0,
   });
 }
@@ -493,6 +562,18 @@ function hitPlayer() {
 }
 
 /* ---------- update ---------- */
+function fireBullet(x, y, angle) {
+  const speed = 900;
+  G.bullets.push({
+    x,
+    y,
+    vx: Math.sin(angle) * speed,
+    vy: -Math.cos(angle) * speed,
+    r: 3.5,
+    dmg: 1,
+  });
+}
+
 function updatePlayer(dt) {
   const p = G.player;
   if (!p) return;
@@ -518,15 +599,17 @@ function updatePlayer(dt) {
 
   p.cool -= dt;
   if (p.cool <= 0) {
-    p.cool = p.rapid > 0 ? 0.075 : 0.15;
+    const def = WEAPON[G.weaponLevel];
+    p.cool = def.interval * (p.rapid > 0 ? 0.6 : 1);
     p.gun *= -1;
-    G.bullets.push({
-      x: p.x + p.gun * 6,
-      y: p.y - 14,
-      vy: -880,
-      r: 3.5,
-      dmg: 1,
-    });
+    const sc = shipScale();
+    if (G.weaponLevel === 1) {
+      fireBullet(p.x + p.gun * 5, p.y - 15 * sc, 0);
+    } else {
+      for (const [ox, angle] of def.shots) {
+        fireBullet(p.x + ox * sc, p.y - 15 * sc, angle);
+      }
+    }
     if (Math.random() < 0.5) Sound.sfx.shoot();
   }
 }
@@ -534,8 +617,9 @@ function updatePlayer(dt) {
 function updateBullets(dt) {
   for (let i = G.bullets.length - 1; i >= 0; i--) {
     const b = G.bullets[i];
+    b.x += b.vx * dt;
     b.y += b.vy * dt;
-    if (b.y < -20) {
+    if (b.y < -20 || b.x < -20 || b.x > W + 20) {
       G.bullets.splice(i, 1);
       continue;
     }
@@ -555,7 +639,13 @@ function updateBullets(dt) {
   }
 }
 
+function foeSpeed() {
+  return 1 + Math.min(0.6, (G.wave - 1) * 0.028 + G.elapsed * 0.0016);
+}
+
 function updateEnemies(dt) {
+  const spd = foeSpeed();
+  const shotSpd = 1 + Math.min(0.22, (G.wave - 1) * 0.015);
   for (let i = G.enemies.length - 1; i >= 0; i--) {
     const e = G.enemies[i];
     const cfg = ENEMY[e.type];
@@ -563,34 +653,33 @@ function updateEnemies(dt) {
 
     if (e.type === 'shooter') {
       if (e.y < e.hoverY) {
-        e.y += cfg.speed * dt;
+        e.y += cfg.speed * spd * dt;
       } else {
         e.y = e.hoverY + Math.sin(e.t * 1.6 + e.phase) * 8;
-        e.x += Math.cos(e.t * 0.9 + e.phase) * 70 * dt;
+        e.x += Math.cos(e.t * 0.9 + e.phase) * 70 * spd * dt;
         e.x = clamp(e.x, e.r + 10, W - e.r - 10);
       }
       e.shootT -= dt;
       if (e.shootT <= 0 && e.y > 40) {
-        e.shootT = rand(1.5, 2.4);
-        shootAimed(e, 0, 250);
+        e.shootT = rand(1.5, 2.4) / (1 + Math.min(0.6, G.wave * 0.025));
+        shootAimed(e, 0, 250 * shotSpd);
       }
     } else if (e.type === 'tank') {
-      e.y += cfg.speed * dt;
-      e.x += Math.sin(e.t * 0.8 + e.phase) * 20 * dt;
+      e.y += cfg.speed * spd * dt;
+      e.x += Math.sin(e.t * 0.8 + e.phase) * 20 * spd * dt;
       e.shootT -= dt;
       if (e.shootT <= 0 && e.y > 30) {
-        e.shootT = rand(2.0, 2.8);
-        shootAimed(e, -0.32, 210);
-        shootAimed(e, 0, 210);
-        shootAimed(e, 0.32, 210);
+        e.shootT = rand(2.0, 2.8) / (1 + Math.min(0.5, G.wave * 0.02));
+        const spread = G.wave >= 8 ? [-0.42, -0.14, 0.14, 0.42] : [-0.32, 0, 0.32];
+        for (const a of spread) shootAimed(e, a, 210 * shotSpd);
       }
     } else if (e.type === 'zig') {
-      e.y += cfg.speed * dt;
+      e.y += cfg.speed * spd * dt;
       e.x += Math.sin(e.t * 5 + e.phase) * 150 * dt;
       e.x = clamp(e.x, e.r, W - e.r);
     } else {
-      e.y += cfg.speed * dt;
-      e.x += Math.sin(e.t * 1.8 + e.phase) * 55 * dt;
+      e.y += cfg.speed * spd * dt;
+      e.x += Math.sin(e.t * 1.8 + e.phase) * 55 * spd * dt;
     }
 
     if (e.y > H + 60) G.enemies.splice(i, 1);
@@ -636,14 +725,27 @@ function updatePickups(dt, p) {
       continue;
     }
     if (!hitCircle(u, p)) continue;
+    let color;
     if (u.type === 'rapid') {
       p.rapid = Math.max(p.rapid, 8);
-      addText(p.x, p.y - 34, 'RAPID FIRE', '#ffd166');
-    } else {
+      color = '#ffd166';
+      addText(p.x, p.y - 34, 'RAPID FIRE', color);
+    } else if (u.type === 'shield') {
       p.shield = true;
-      addText(p.x, p.y - 34, 'SHIELD', '#7df9ff');
+      color = '#7df9ff';
+      addText(p.x, p.y - 34, 'SHIELD', color);
+    } else {
+      G.score += 25;
+      color = '#c9a7ff';
+      const leveled = addWeaponXp(8);
+      if (G.weaponLevel >= MAX_WEAPON) {
+        G.score += 100;
+        addText(p.x, p.y - 34, 'MAX POWER +100', color);
+      } else if (!leveled) {
+        addText(p.x, p.y - 34, 'WEAPON CORE', color);
+      }
     }
-    burst(u.x, u.y, u.type === 'rapid' ? '#ffd166' : '#7df9ff', 10, 120);
+    burst(u.x, u.y, color, 10, 120);
     Sound.sfx.pickup();
     G.pickups.splice(i, 1);
   }
@@ -687,16 +789,23 @@ function updatePlaying(dt) {
   if (G.state !== 'playing') return;
   updatePickups(dt, p);
 
+  G.elapsed += dt;
   G.spawnT -= dt;
   if (G.spawnT <= 0) {
     spawnEnemy();
-    G.spawnT = Math.max(0.34, 1.05 - G.wave * 0.05) * rand(0.75, 1.3);
+    const base = Math.max(0.28, 0.98 - G.wave * 0.045 - G.elapsed * 0.0018);
+    G.spawnT = base * rand(0.8, 1.2);
   }
+  if (G.enemies.length === 0) G.spawnT = Math.min(G.spawnT, 0.25);
+
+  G.surgeT -= dt;
+  if (G.surgeT <= 0) spawnSurge();
 
   if (G.banner) {
     G.banner.t -= dt;
     if (G.banner.t <= 0) G.banner = null;
   }
+  if (!G.banner && G.bannerQueue.length) G.banner = G.bannerQueue.shift();
 }
 
 function update(dt) {
@@ -736,13 +845,21 @@ function drawStars() {
 }
 
 function drawBullet(b) {
+  const hot = G.weaponLevel >= 4;
   ctx.save();
+  ctx.translate(b.x, b.y);
+  ctx.rotate(Math.atan2(b.vy, b.vx) + Math.PI / 2);
   ctx.globalCompositeOperation = 'lighter';
-  ctx.shadowColor = '#7fe6ff';
-  ctx.shadowBlur = 10;
-  ctx.fillStyle = '#d8f8ff';
-  rr(b.x - 1.8, b.y - 9, 3.6, 14, 1.8);
+  ctx.shadowColor = hot ? '#ffd166' : '#7fe6ff';
+  ctx.shadowBlur = hot ? 12 : 10;
+  ctx.fillStyle = hot ? '#fff0b8' : '#d8f8ff';
+  rr(-1.8, -9, 3.6, 14, 1.8);
   ctx.fill();
+  if (hot) {
+    ctx.fillStyle = 'rgba(255,255,255,.9)';
+    rr(-1, -7, 2, 10, 1);
+    ctx.fill();
+  }
   ctx.restore();
 }
 
@@ -842,7 +959,7 @@ function drawEnemy(e) {
 }
 
 function drawPickup(u) {
-  const color = u.type === 'rapid' ? '#ffd166' : '#7df9ff';
+  const color = u.type === 'rapid' ? '#ffd166' : u.type === 'shield' ? '#7df9ff' : '#c9a7ff';
   const pulse = 1 + Math.sin(time * 6 + u.t) * 0.08;
   ctx.save();
   ctx.translate(u.x, u.y);
@@ -869,7 +986,7 @@ function drawPickup(u) {
     ctx.lineTo(1, -2);
     ctx.closePath();
     ctx.fill();
-  } else {
+  } else if (u.type === 'shield') {
     ctx.beginPath();
     ctx.moveTo(0, -7);
     ctx.lineTo(6, -4);
@@ -877,6 +994,22 @@ function drawPickup(u) {
     ctx.quadraticCurveTo(0, 8, -6, 2);
     ctx.lineTo(-6, -4);
     ctx.closePath();
+    ctx.fill();
+  } else {
+    ctx.beginPath();
+    ctx.moveTo(0, -8);
+    ctx.lineTo(2.6, -2.6);
+    ctx.lineTo(8, 0);
+    ctx.lineTo(2.6, 2.6);
+    ctx.lineTo(0, 8);
+    ctx.lineTo(-2.6, 2.6);
+    ctx.lineTo(-8, 0);
+    ctx.lineTo(-2.6, -2.6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(0, 0, 2, 0, TAU);
     ctx.fill();
   }
   ctx.restore();
@@ -888,8 +1021,10 @@ function drawPlayer(p) {
   ctx.save();
   ctx.translate(p.x, p.y);
   ctx.rotate(p.tilt);
+  const lvl = G.weaponLevel;
+  ctx.scale(shipScale(), shipScale());
 
-  const fl = 14 + Math.sin(time * 30) * 4;
+  const fl = (14 + Math.sin(time * 30) * 4) * (1 + (lvl - 1) * 0.035);
   const flame = ctx.createLinearGradient(0, 8, 0, 8 + fl);
   flame.addColorStop(0, 'rgba(150,240,255,.95)');
   flame.addColorStop(0.5, 'rgba(90,160,255,.5)');
@@ -916,6 +1051,31 @@ function drawPlayer(p) {
   ctx.closePath();
   ctx.fill();
 
+  if (lvl >= 3) {
+    ctx.fillStyle = '#3d7dff';
+    for (const side of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(side * 22, 2);
+      ctx.lineTo(side * 14, -7);
+      ctx.lineTo(side * 14, 9);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  if (lvl >= 2) {
+    ctx.fillStyle = '#7fe6ff';
+    for (const side of [-1, 1]) {
+      rr(side * 13 - 2.5, -10, 5, 12, 2.5);
+      ctx.fill();
+    }
+    ctx.fillStyle = 'rgba(220,250,255,.95)';
+    for (const side of [-1, 1]) {
+      rr(side * 13 - 1, -11, 2, 5, 1);
+      ctx.fill();
+    }
+  }
+
   ctx.shadowColor = 'rgba(90,215,255,.9)';
   ctx.shadowBlur = 16;
   ctx.fillStyle = '#e8faff';
@@ -937,16 +1097,40 @@ function drawPlayer(p) {
   ctx.ellipse(-1, -5, 1.5, 3, 0, 0, TAU);
   ctx.fill();
 
+  if (lvl >= 4) {
+    ctx.fillStyle = '#ffd166';
+    for (const side of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(side * 20, 0);
+      ctx.lineTo(side * 14, -4);
+      ctx.lineTo(side * 14, 2);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  if (lvl >= 5) {
+    ctx.strokeStyle = 'rgba(255,209,102,' + (0.35 + 0.15 * Math.sin(time * 6)).toFixed(3) + ')';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([4, 7]);
+    ctx.lineDashOffset = -time * 24;
+    ctx.beginPath();
+    ctx.arc(0, 0, 23, 0, TAU);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
   if (p.shield) {
+    const sr = p.r + 13;
     ctx.strokeStyle = 'rgba(125,249,255,' + (0.55 + 0.25 * Math.sin(time * 7)).toFixed(3) + ')';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.arc(0, 0, 27, 0, TAU);
+    ctx.arc(0, 0, sr, 0, TAU);
     ctx.stroke();
     ctx.strokeStyle = 'rgba(125,249,255,.18)';
     ctx.lineWidth = 6;
     ctx.beginPath();
-    ctx.arc(0, 0, 27, 0, TAU);
+    ctx.arc(0, 0, sr, 0, TAU);
     ctx.stroke();
   }
 
@@ -1102,9 +1286,36 @@ function drawHUD() {
   ctx.fillText('BEST ' + Math.max(G.best, G.score), 18, 76);
 
   ctx.textAlign = 'center';
-  ctx.font = '700 12px ' + FONT;
+  ctx.fillStyle = 'rgba(5,9,22,.6)';
+  rr(W / 2 - 70, 8, 140, 50, 12);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(120,200,255,.12)';
+  ctx.lineWidth = 1;
+  rr(W / 2 - 70, 8, 140, 50, 12);
+  ctx.stroke();
+
+  ctx.font = '700 10px ' + FONT;
   ctx.fillStyle = 'rgba(150,190,240,.7)';
-  ctx.fillText('WAVE ' + G.wave, W / 2, 30);
+  ctx.fillText('WAVE ' + G.wave, W / 2, 24);
+
+  const need = G.weaponLevel < MAX_WEAPON ? WEAPON[G.weaponLevel + 1].xp : 0;
+  const pipW = 16;
+  const gap = 4;
+  const pips = MAX_WEAPON;
+  const pipX = W / 2 - (pips * pipW + (pips - 1) * gap) / 2;
+  for (let i = 1; i <= pips; i++) {
+    const on = i <= G.weaponLevel;
+    ctx.fillStyle = on ? (i === pips ? '#ffd166' : '#7df9ff') : 'rgba(125,249,255,.16)';
+    rr(pipX + (i - 1) * (pipW + gap), 32, pipW, 5, 2.5);
+    ctx.fill();
+  }
+  ctx.font = '600 9px ' + FONT;
+  ctx.fillStyle = 'rgba(125,249,255,.6)';
+  ctx.fillText(
+    G.weaponLevel >= MAX_WEAPON ? 'MAX POWER' : 'NEXT ' + Math.max(0, need - G.weaponXp) + ' XP',
+    W / 2,
+    50
+  );
 
   for (let i = 0; i < G.lives; i++) {
     drawLifeIcon(W - 26 - i * 20, 76);
@@ -1118,15 +1329,22 @@ function drawHUD() {
 function drawBanner() {
   if (!G.banner) return;
   const b = G.banner;
-  const a = clamp(Math.min(b.t, 1.8 - b.t) / 0.35, 0, 1);
+  const total = b.total || 1.8;
+  const a = clamp(Math.min(b.t, total - b.t) / 0.35, 0, 1);
   ctx.save();
   ctx.globalAlpha = a;
   ctx.textAlign = 'center';
-  ctx.shadowColor = 'rgba(90,215,255,.7)';
+  ctx.shadowColor = b.color || 'rgba(90,215,255,.7)';
   ctx.shadowBlur = 22;
-  ctx.fillStyle = '#dff8ff';
+  ctx.fillStyle = b.color || '#dff8ff';
   ctx.font = '900 34px ' + FONT;
   ctx.fillText(b.text, W / 2, 300);
+  if (b.sub) {
+    ctx.shadowBlur = 0;
+    ctx.font = '700 13px ' + FONT;
+    ctx.fillStyle = 'rgba(215,238,255,.75)';
+    ctx.fillText(b.sub, W / 2, 330);
+  }
   ctx.restore();
 }
 
@@ -1158,7 +1376,7 @@ function drawMenu() {
 
   ctx.font = '600 14px ' + FONT;
   ctx.fillStyle = 'rgba(170,205,245,.85)';
-  ctx.fillText('Survive the swarm. Chase the high score.', W / 2, 374 + float);
+  ctx.fillText('Survive the swarm. Grow your ship.', W / 2, 374 + float);
 
   if (G.best > 0) {
     ctx.font = '700 13px ' + FONT;
@@ -1168,14 +1386,15 @@ function drawMenu() {
 
   drawButton(START_BTN, 'START', true);
 
-  menuRow(578, 'MOVE', 'mouse / touch / WASD');
-  menuRow(604, 'AUTO-FIRE', 'always on');
-  menuRow(630, 'POWER-UPS', 'rapid fire & shield');
+  menuRow(552, 'MOVE', 'mouse / touch / WASD');
+  menuRow(578, 'AUTO-FIRE', 'always on');
+  menuRow(604, 'GROW', 'kills unlock more guns');
+  menuRow(630, 'POWER-UPS', 'rapid fire, shield & cores');
 
   ctx.font = '600 11px ' + FONT;
   ctx.fillStyle = 'rgba(140,175,215,.45)';
-  ctx.fillText('P  pause   ·   M  mute', W / 2, 704);
-  ctx.fillText('v1.0', W / 2, 748);
+  ctx.fillText('P  pause   ·   M  mute', W / 2, 690);
+  ctx.fillText('v1.1', W / 2, 748);
   ctx.restore();
 
   drawIconButton(BTN.mute, 'sound');
@@ -1230,8 +1449,13 @@ function drawGameOver() {
   if (G.newBest) {
     ctx.font = '800 12px ' + FONT;
     ctx.fillStyle = '#7df9ff';
-    ctx.fillText('* NEW BEST *', W / 2, 458);
+    ctx.fillText('* NEW BEST *', W / 2, 456);
   }
+
+  ctx.font = '600 12px ' + FONT;
+  ctx.fillStyle = 'rgba(160,195,235,.7)';
+  const wl = G.weaponLevel >= MAX_WEAPON ? 'MAX' : String(G.weaponLevel);
+  ctx.fillText('WAVE ' + G.wave + '   ·   WEAPON LV ' + wl, W / 2, 482);
 
   drawButton(RETRY_BTN, 'PLAY AGAIN', true);
 
@@ -1295,7 +1519,9 @@ function frame(now) {
 }
 requestAnimationFrame(frame);
 
-/* Small debug hook; handy for testing from the console. */
-window.__nebula = { G, startGame, gameOver, spawnEnemy, killEnemy };
+/* Small debug hook; add #debug to the URL to inspect state from the console. */
+if (location.hash === '#debug') {
+  window.__nebula = { G, startGame, gameOver, spawnEnemy, killEnemy, addWeaponXp, spawnSurge };
+}
 
 })();

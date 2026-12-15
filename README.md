@@ -15,12 +15,23 @@ A self-contained HTML5 arcade space shooter. No build step, no dependencies, no 
 ## Features
 
 - 4 enemy types: drone, zig-zag, shooter, tank
-- Endless waves with rising difficulty
-- Power-ups: rapid fire and shield
+- **5-stage weapon progression** — single shot → twin → triple → spread → five-way barrage
+- **Your ship grows with every weapon level**, gaining extra cannons, fins, gold accents and an aura
+- Weapon XP from every kill plus purple **weapon cores**; rapid fire and shield power-ups
+- Endless waves with rising difficulty: faster enemies, tougher hulls, quicker spawns and aimed-fire upgrades
+- **Surge waves** — periodic enemy rushes that keep pressure on between waves
 - Particle explosions, screen shake, hit flash
 - Procedural sound effects via WebAudio (no audio files)
 - Responsive letterboxed canvas, works on desktop and mobile
 - Pause on tab blur, restart without reloading
+
+## What's new in v1.1
+
+- Weapon levels (1–5) with distinct firing patterns and a HUD power bar / next-level XP readout
+- Ship visually scales and gains new parts as the weapon levels up
+- Weapon-core pickup adds XP; at max level it converts to bonus score
+- Difficulty scales with wave and elapsed time; surge waves and smarter enemy fire
+- Weapon-up banners, level chime and burst effect
 
 ## Files
 
@@ -38,7 +49,7 @@ game.js      all game code
    cd nebula-strike
    git init
    git add index.html game.js README.md
-   git commit -m "Nebula Strike v1.0"
+   git commit -m "Nebula Strike v1.1"
    git branch -M main
    git remote add origin https://github.com/<KULLANICI>/nebula-strike.git
    git push -u origin main
@@ -73,10 +84,10 @@ This game is a playable prototype, not yet integrated with the Playables SDK. To
 
 Docs: <https://developers.google.com/youtube/gaming/playables>
 
-## Ideas for v1.1
+## Ideas for v1.2
 
 - Boss every 5 waves
-- More power-ups (spread shot, bomb)
+- Bomb power-up and magnet cores
 - Daily challenge / seeded runs
 - Playables SDK integration and cloud save
 - Gamepad support
