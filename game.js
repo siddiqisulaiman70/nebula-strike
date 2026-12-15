@@ -112,9 +112,14 @@ const Sound = (() => {
     pickup: () => { tone(700, 1400, 'sine', 0.12, 0.04); tone(1050, 1600, 'sine', 0.1, 0.02); },
     shield: () => tone(300, 900, 'sine', 0.22, 0.045),
     hurt: () => tone(220, 60, 'sawtooth', 0.35, 0.06),
-    wave: () => { tone(440, 660, 'square', 0.12, 0.03); tone(660, 990, 'square', 0.14, 0.02); },
     level: () => { tone(620, 930, 'sine', 0.12, 0.04); tone(930, 1400, 'sine', 0.16, 0.035); },
     surge: () => { tone(170, 330, 'sawtooth', 0.22, 0.035); tone(330, 220, 'square', 0.16, 0.02); },
+    bossWarn: () => { tone(150, 92, 'sawtooth', 0.5, 0.05); tone(92, 58, 'square', 0.65, 0.04); },
+    bossBoom: () => {
+      tone(130, 28, 'sawtooth', 0.95, 0.08);
+      tone(84, 22, 'square', 1.15, 0.06);
+      tone(320, 60, 'triangle', 0.5, 0.05);
+    },
     over: () => { tone(330, 220, 'sawtooth', 0.4, 0.06); tone(220, 70, 'sawtooth', 0.6, 0.05); },
     start: () => tone(520, 1040, 'square', 0.14, 0.035),
   };
@@ -183,6 +188,88 @@ bg.height = Math.round(H * DPR);
   b.fillRect(0, 0, W, H);
 }
 
+/* ---------- boss sprite (static hull, cached once) ---------- */
+const bossSprite = document.createElement('canvas');
+bossSprite.width = 240 * DPR;
+bossSprite.height = 240 * DPR;
+{
+  const g = bossSprite.getContext('2d');
+  g.setTransform(DPR, 0, 0, DPR, 0, 0);
+  g.translate(120, 120);
+
+  const rrect = (x, y, w, h, r) => {
+    g.beginPath();
+    g.moveTo(x + r, y);
+    g.arcTo(x + w, y, x + w, y + h, r);
+    g.arcTo(x + w, y + h, x, y + h, r);
+    g.arcTo(x, y + h, x, y, r);
+    g.arcTo(x, y, x + w, y, r);
+    g.closePath();
+  };
+
+  g.shadowColor = 'rgba(255,92,122,.7)';
+  g.shadowBlur = 20;
+  g.fillStyle = '#31142f';
+  g.strokeStyle = '#ff5c7a';
+  g.lineWidth = 2;
+  g.beginPath();
+  g.moveTo(-18, -32);
+  g.lineTo(-76, -8);
+  g.lineTo(-66, 24);
+  g.lineTo(-30, 34);
+  g.lineTo(0, 26);
+  g.lineTo(30, 34);
+  g.lineTo(66, 24);
+  g.lineTo(76, -8);
+  g.lineTo(18, -32);
+  g.lineTo(0, -44);
+  g.closePath();
+  g.fill();
+  g.stroke();
+
+  g.shadowBlur = 0;
+  for (const side of [-1, 1]) {
+    g.fillStyle = '#5a1b3c';
+    rrect(side * 56 - 9, -13, 18, 32, 6);
+    g.fill();
+    g.strokeStyle = 'rgba(255,143,177,.5)';
+    g.lineWidth = 1;
+    rrect(side * 56 - 9, -13, 18, 32, 6);
+    g.stroke();
+
+    g.fillStyle = '#ffb84d';
+    g.beginPath();
+    g.arc(side * 56, 4, 4, 0, TAU);
+    g.fill();
+  }
+
+  g.fillStyle = '#111a2e';
+  g.strokeStyle = '#7df9ff';
+  g.lineWidth = 1.5;
+  g.beginPath();
+  g.moveTo(0, -50);
+  g.lineTo(25, -30);
+  g.lineTo(31, 8);
+  g.lineTo(17, 36);
+  g.lineTo(-17, 36);
+  g.lineTo(-31, 8);
+  g.lineTo(-25, -30);
+  g.closePath();
+  g.fill();
+  g.stroke();
+
+  g.fillStyle = 'rgba(125,249,255,.09)';
+  for (const side of [-1, 1]) {
+    g.beginPath();
+    g.moveTo(side * 7, -34);
+    g.lineTo(side * 23, -12);
+    g.lineTo(side * 21, 18);
+    g.lineTo(side * 7, 30);
+    g.closePath();
+    g.fill();
+  }
+}
+
 /* ---------- stars ---------- */
 const stars = [];
 for (let i = 0; i < 110; i++) {
@@ -202,19 +289,22 @@ const G = {
   score: 0,
   best: store.get('ns_best', 0),
   lives: 3,
-  wave: 1,
+  stage: 1,
+  stageKills: 0,
+  stageGoal: 9,
   kills: 0,
   weaponLevel: 1,
-  weaponXp: 0,
   elapsed: 0,
-  surgeT: 10,
+  surgeT: 12,
   spawnT: 0.9,
+  breather: 0,
   shake: 0,
   flash: 0,
   overT: 0,
   newBest: false,
   banner: null,
   bannerQueue: [],
+  boss: null,
   player: null,
   bullets: [],
   ebullets: [],
@@ -236,17 +326,20 @@ const ENEMY = {
   tank:    { hp: 6, r: 24, speed: 52,  score: 60, color: '#3fe0b0' },
 };
 
-const XP_VALUE = { drone: 1, zig: 2, shooter: 2, tank: 4 };
-
 const WEAPON = [
   null,
-  { xp: 0,  interval: 0.150, name: 'SINGLE CANNON',    shots: [[0, 0]] },
-  { xp: 10, interval: 0.140, name: 'TWIN CANNONS',     shots: [[-7, 0], [7, 0]] },
-  { xp: 24, interval: 0.130, name: 'TRIPLE CANNON',    shots: [[0, 0], [-9, 0], [9, 0]] },
-  { xp: 44, interval: 0.120, name: 'SPREAD CANNONS',   shots: [[-5, 0], [5, 0], [-14, -0.13], [14, 0.13]] },
-  { xp: 70, interval: 0.105, name: 'FIVE-WAY BARRAGE', shots: [[0, 0], [-9, 0], [9, 0], [-16, -0.22], [16, 0.22]] },
+  { interval: 0.150, name: 'SINGLE CANNON',    shots: [[0, 0]] },
+  { interval: 0.140, name: 'TWIN CANNONS',     shots: [[-7, 0], [7, 0]] },
+  { interval: 0.130, name: 'TRIPLE CANNON',    shots: [[0, 0], [-9, 0], [9, 0]] },
+  { interval: 0.120, name: 'SPREAD CANNONS',   shots: [[-5, 0], [5, 0], [-14, -0.13], [14, 0.13]] },
+  { interval: 0.105, name: 'FIVE-WAY BARRAGE', shots: [[0, 0], [-9, 0], [9, 0], [-16, -0.22], [16, 0.22]] },
 ];
 const MAX_WEAPON = WEAPON.length - 1;
+const stageGoalFor = (stage) => Math.min(22, 7 + stage * 2);
+const BOSS = {
+  hp: (stage) => Math.min(720, 55 + (stage - 1) * 70),
+  r: 62,
+};
 const shipScale = () => 1 + (G.weaponLevel - 1) * 0.085;
 const shipRadius = () => 14 + (G.weaponLevel - 1) * 1.1;
 
@@ -369,19 +462,22 @@ function startGame() {
   G.state = 'playing';
   G.score = 0;
   G.lives = 3;
-  G.wave = 1;
+  G.stage = 1;
+  G.stageKills = 0;
+  G.stageGoal = stageGoalFor(1);
   G.kills = 0;
   G.weaponLevel = 1;
-  G.weaponXp = 0;
   G.elapsed = 0;
-  G.surgeT = 10;
+  G.surgeT = 12;
   G.spawnT = 0.7;
+  G.breather = 0;
   G.shake = 0;
   G.flash = 0;
   G.overT = 0;
   G.newBest = false;
-  G.banner = { text: 'WAVE 1', sub: 'KILL TO UPGRADE YOUR SHIP', t: 2.2, total: 2.2, color: '#dff8ff' };
+  G.banner = { text: 'STAGE 1', sub: 'KILL ' + G.stageGoal + ' TO SUMMON THE BOSS', t: 2.2, total: 2.2, color: '#dff8ff' };
   G.bannerQueue.length = 0;
+  G.boss = null;
   G.bullets.length = 0;
   G.ebullets.length = 0;
   G.enemies.length = 0;
@@ -410,14 +506,14 @@ function gameOver() {
 
 function spawnEnemy(yOffset = 0, forcedType = null) {
   const pool = ['drone', 'drone', 'drone', 'drone'];
-  if (G.wave >= 2) pool.push('zig', 'zig');
-  if (G.wave >= 3) pool.push('shooter');
-  if (G.wave >= 4) pool.push('tank');
-  if (G.wave >= 6) pool.push('zig', 'shooter');
+  if (G.stage >= 2) pool.push('zig', 'zig');
+  if (G.stage >= 3) pool.push('shooter');
+  if (G.stage >= 4) pool.push('tank');
+  if (G.stage >= 6) pool.push('zig', 'shooter');
 
   const type = forcedType || pool[Math.floor(Math.random() * pool.length)];
   const cfg = ENEMY[type];
-  const hpBonus = Math.min(6, Math.floor((G.wave - 1) / 2) + Math.floor(G.elapsed / 45));
+  const hpBonus = Math.min(8, Math.floor((G.stage - 1) / 2) + Math.floor(G.elapsed / 60));
   const hp = cfg.hp + hpBonus;
 
   G.enemies.push({
@@ -429,7 +525,7 @@ function spawnEnemy(yOffset = 0, forcedType = null) {
     r: cfg.r,
     t: 0,
     phase: rand(0, TAU),
-    shootT: rand(1.2, 2.2) / (1 + Math.min(0.5, G.wave * 0.025)),
+    shootT: rand(1.2, 2.2) / (1 + Math.min(0.5, G.stage * 0.03)),
     hoverY: rand(110, 250),
   });
 }
@@ -440,33 +536,162 @@ function showBanner(text, sub, dur = 1.8, color = '#dff8ff') {
   else if (G.bannerQueue.length < 6) G.bannerQueue.push(b);
 }
 
-function addWeaponXp(amount) {
-  if (G.weaponLevel >= MAX_WEAPON) return false;
-  G.weaponXp += amount;
-  let leveled = false;
-  while (G.weaponLevel < MAX_WEAPON && G.weaponXp >= WEAPON[G.weaponLevel + 1].xp) {
-    G.weaponLevel++;
-    leveled = true;
+function spawnBoss() {
+  if (G.boss) return;
+  const stage = G.stage;
+  const hp = BOSS.hp(stage);
+  G.boss = {
+    x: W / 2,
+    y: -70,
+    hp,
+    maxHp: hp,
+    r: BOSS.r,
+    t: 0,
+    phase: rand(0, TAU),
+    entry: 1.6,
+    fireT: 1.5,
+    ringT: 2.8,
+    minionT: 6,
+    flash: 0,
+    tilt: 0,
+  };
+  G.ebullets.length = 0;
+  for (const e of G.enemies) burst(e.x, e.y, ENEMY[e.type].color, 8, 160);
+  G.enemies.length = 0;
+  G.bannerQueue.length = 0;
+  G.banner = { text: 'WARNING', sub: 'MOTHERSHIP INCOMING', t: 2.1, total: 2.1, color: '#ff8fb1' };
+  Sound.sfx.bossWarn();
+  G.shake = Math.max(G.shake, 8);
+}
+
+function shootRing(b, count, speed) {
+  const base = rand(0, TAU);
+  for (let k = 0; k < count; k++) {
+    const a = base + (TAU * k) / count;
+    G.ebullets.push({
+      x: b.x + Math.cos(a) * b.r * 0.5,
+      y: b.y + Math.sin(a) * b.r * 0.5,
+      vx: Math.cos(a) * speed,
+      vy: Math.sin(a) * speed,
+      r: 5.5,
+    });
   }
-  if (!leveled) return false;
+}
+
+function updateBoss(dt) {
+  const b = G.boss;
+  if (!b) return;
+  b.flash = Math.max(0, b.flash - dt);
+
+  if (b.entry > 0) {
+    b.entry -= dt;
+    b.y += (165 - b.y) * Math.min(1, dt * 2.6);
+    b.tilt = Math.sin(time * 3) * 0.02;
+    return;
+  }
+
+  b.t += dt;
+  const amp = 100 + Math.min(40, G.stage * 6);
+  b.x = W / 2 + Math.sin(b.t * 0.62 + b.phase) * amp;
+  b.y = 160 + Math.sin(b.t * 1.25) * 10;
+  b.tilt = Math.cos(b.t * 0.62 + b.phase) * 0.07;
+
+  b.fireT -= dt;
+  if (b.fireT <= 0) {
+    b.fireT = Math.max(0.72, 1.55 - G.stage * 0.08);
+    const spd = 220 + Math.min(90, G.stage * 12);
+    const spread = G.stage >= 4 ? [-0.5, -0.25, 0, 0.25, 0.5] : [-0.22, 0, 0.22];
+    for (const a of spread) shootAimed(b, a, spd);
+  }
+
+  b.ringT -= dt;
+  if (b.ringT <= 0) {
+    b.ringT = Math.max(2.1, 3.6 - G.stage * 0.12);
+    shootRing(b, 12 + Math.min(8, G.stage * 2), 120 + Math.min(60, G.stage * 8));
+    G.shake = Math.max(G.shake, 4);
+  }
+
+  if (G.stage >= 3) {
+    b.minionT -= dt;
+    if (b.minionT <= 0) {
+      b.minionT = rand(6, 9);
+      spawnEnemy(0, 'drone');
+      spawnEnemy(24, 'drone');
+    }
+  }
+}
+
+function damageBoss(dmg, hx, hy) {
+  const b = G.boss;
+  if (!b) return;
+  b.hp -= dmg;
+  b.flash = 0.09;
+  burst(hx, hy, '#ffd166', 3, 90);
+  if (Math.random() < 0.5) Sound.sfx.hit();
+  if (b.hp <= 0) killBoss();
+}
+
+function killBoss() {
+  const b = G.boss;
+  if (!b) return;
+  G.boss = null;
+
+  const cleared = G.stage;
+  const bonus = 300 + cleared * 120;
+  G.score += bonus;
+
+  burst(b.x, b.y, '#ffd166', 48, 360);
+  burst(b.x, b.y, '#ff5c7a', 42, 320);
+  burst(b.x + rand(-46, 46), b.y + rand(-24, 24), '#7df9ff', 30, 280);
+  addText(b.x, b.y, '+' + bonus, '#ffd166');
+  G.shake = 30;
+  G.flash = 0.45;
+  G.ebullets.length = 0;
+  for (const e of G.enemies) burst(e.x, e.y, ENEMY[e.type].color, 8, 160);
+  G.enemies.length = 0;
+  Sound.sfx.bossBoom();
 
   const p = G.player;
   if (p) {
-    p.r = shipRadius();
-    addText(p.x, p.y - 42, 'WEAPON UP!', '#7df9ff');
-    burst(p.x, p.y, '#7df9ff', 28, 260);
+    p.inv = Math.max(p.inv, 2);
+    burst(p.x, p.y, '#7df9ff', 26, 260);
   }
-  showBanner('WEAPON LV ' + G.weaponLevel, WEAPON[G.weaponLevel].name, 2.0, '#7df9ff');
-  Sound.sfx.level();
-  G.shake = Math.max(G.shake, 8);
-  return true;
+
+  const leveled = G.weaponLevel < MAX_WEAPON;
+  if (leveled) {
+    G.weaponLevel++;
+    if (p) p.r = shipRadius();
+  } else {
+    G.score += 500;
+  }
+
+  G.banner = null;
+  G.bannerQueue.length = 0;
+  showBanner(
+    'STAGE ' + cleared + ' CLEAR',
+    leveled ? 'WEAPON UP · ' + WEAPON[G.weaponLevel].name : 'MAX POWER BONUS +500',
+    2.4,
+    '#ffd166'
+  );
+  if (leveled) {
+    Sound.sfx.level();
+    if (p) addText(p.x, p.y - 46, 'WEAPON UP!', '#7df9ff');
+  }
+  showBanner('STAGE ' + (cleared + 1), 'HOSTILES INCOMING', 1.7, '#dff8ff');
+
+  G.stage++;
+  G.stageKills = 0;
+  G.stageGoal = stageGoalFor(G.stage);
+  G.spawnT = 1.4;
+  G.surgeT = Math.max(G.surgeT, 10);
+  G.breather = 1.6;
 }
 
 function spawnSurge() {
-  G.surgeT = rand(14, 22) * Math.max(0.72, 1 - G.wave * 0.012);
-  const n = 3 + Math.min(3, Math.floor(G.wave / 4));
+  G.surgeT = rand(14, 22) * Math.max(0.7, 1 - G.stage * 0.02);
+  const n = 3 + Math.min(3, Math.floor(G.stage / 3));
   for (let i = 0; i < n; i++) spawnEnemy(i * 56 + rand(0, 18));
-  if (G.wave >= 5) spawnEnemy(n * 56 + 24, 'tank');
+  if (G.stage >= 4) spawnEnemy(n * 56 + 24, 'tank');
   showBanner('SURGE', 'ENEMIES INCOMING', 1.4, '#ff8fb1');
   Sound.sfx.surge();
 }
@@ -518,12 +743,7 @@ function killEnemy(index) {
   Sound.sfx.boom();
   if (Math.random() < 0.14) spawnPickup(e.x, e.y);
   G.kills++;
-  addWeaponXp(XP_VALUE[e.type] || 1);
-  if (G.kills % 12 === 0) {
-    G.wave++;
-    showBanner('WAVE ' + G.wave, 'ENEMIES INCOMING', 1.8);
-    Sound.sfx.wave();
-  }
+  if (!G.boss) G.stageKills = Math.min(G.stageGoal, G.stageKills + 1);
 }
 
 function spawnPickup(x, y, forcedType) {
@@ -623,6 +843,12 @@ function updateBullets(dt) {
       G.bullets.splice(i, 1);
       continue;
     }
+    const boss = G.boss;
+    if (boss && hitCircle(b, boss)) {
+      G.bullets.splice(i, 1);
+      damageBoss(b.dmg, b.x, b.y);
+      continue;
+    }
     for (let j = G.enemies.length - 1; j >= 0; j--) {
       const e = G.enemies[j];
       if (!hitCircle(b, e)) continue;
@@ -640,12 +866,12 @@ function updateBullets(dt) {
 }
 
 function foeSpeed() {
-  return 1 + Math.min(0.6, (G.wave - 1) * 0.028 + G.elapsed * 0.0016);
+  return 1 + Math.min(0.65, (G.stage - 1) * 0.03 + G.elapsed * 0.0015);
 }
 
 function updateEnemies(dt) {
   const spd = foeSpeed();
-  const shotSpd = 1 + Math.min(0.22, (G.wave - 1) * 0.015);
+  const shotSpd = 1 + Math.min(0.3, (G.stage - 1) * 0.02);
   for (let i = G.enemies.length - 1; i >= 0; i--) {
     const e = G.enemies[i];
     const cfg = ENEMY[e.type];
@@ -661,7 +887,7 @@ function updateEnemies(dt) {
       }
       e.shootT -= dt;
       if (e.shootT <= 0 && e.y > 40) {
-        e.shootT = rand(1.5, 2.4) / (1 + Math.min(0.6, G.wave * 0.025));
+        e.shootT = rand(1.5, 2.4) / (1 + Math.min(0.6, G.stage * 0.03));
         shootAimed(e, 0, 250 * shotSpd);
       }
     } else if (e.type === 'tank') {
@@ -669,8 +895,8 @@ function updateEnemies(dt) {
       e.x += Math.sin(e.t * 0.8 + e.phase) * 20 * spd * dt;
       e.shootT -= dt;
       if (e.shootT <= 0 && e.y > 30) {
-        e.shootT = rand(2.0, 2.8) / (1 + Math.min(0.5, G.wave * 0.02));
-        const spread = G.wave >= 8 ? [-0.42, -0.14, 0.14, 0.42] : [-0.32, 0, 0.32];
+        e.shootT = rand(2.0, 2.8) / (1 + Math.min(0.5, G.stage * 0.025));
+        const spread = G.stage >= 8 ? [-0.42, -0.14, 0.14, 0.42] : [-0.32, 0, 0.32];
         for (const a of spread) shootAimed(e, a, 210 * shotSpd);
       }
     } else if (e.type === 'zig') {
@@ -735,14 +961,14 @@ function updatePickups(dt, p) {
       color = '#7df9ff';
       addText(p.x, p.y - 34, 'SHIELD', color);
     } else {
-      G.score += 25;
       color = '#c9a7ff';
-      const leveled = addWeaponXp(8);
-      if (G.weaponLevel >= MAX_WEAPON) {
-        G.score += 100;
-        addText(p.x, p.y - 34, 'MAX POWER +100', color);
-      } else if (!leveled) {
-        addText(p.x, p.y - 34, 'WEAPON CORE', color);
+      if (G.boss) {
+        G.score += 50;
+        addText(p.x, p.y - 34, 'CORE +50', color);
+      } else {
+        G.score += 25;
+        G.stageKills = Math.min(G.stageGoal, G.stageKills + 2);
+        addText(p.x, p.y - 34, 'PROGRESS +2', color);
       }
     }
     burst(u.x, u.y, color, 10, 120);
@@ -780,26 +1006,37 @@ function updatePlaying(dt) {
   const p = G.player;
   if (!p) return;
 
+  G.elapsed += dt;
+
   updatePlayer(dt);
   updateBullets(dt);
   updateEnemies(dt);
+
+  if (!G.boss && G.stageKills >= G.stageGoal) spawnBoss();
+  updateBoss(dt);
+
   updateEnemyBullets(dt, p);
   if (G.state !== 'playing') return;
   checkEnemyCollisions(p);
   if (G.state !== 'playing') return;
   updatePickups(dt, p);
 
-  G.elapsed += dt;
-  G.spawnT -= dt;
-  if (G.spawnT <= 0) {
-    spawnEnemy();
-    const base = Math.max(0.28, 0.98 - G.wave * 0.045 - G.elapsed * 0.0018);
-    G.spawnT = base * rand(0.8, 1.2);
-  }
-  if (G.enemies.length === 0) G.spawnT = Math.min(G.spawnT, 0.25);
+  if (!G.boss) {
+    G.spawnT -= dt;
+    G.surgeT -= dt;
+    if (G.breather > 0) {
+      G.breather = Math.max(0, G.breather - dt);
+    } else {
+      if (G.spawnT <= 0) {
+        spawnEnemy();
+        const base = Math.max(0.26, 0.95 - G.stage * 0.045 - G.elapsed * 0.0018);
+        G.spawnT = base * rand(0.8, 1.2);
+      }
+      if (G.enemies.length === 0) G.spawnT = Math.min(G.spawnT, 0.25);
 
-  G.surgeT -= dt;
-  if (G.surgeT <= 0) spawnSurge();
+      if (G.surgeT <= 0) spawnSurge();
+    }
+  }
 
   if (G.banner) {
     G.banner.t -= dt;
@@ -850,29 +1087,30 @@ function drawBullet(b) {
   ctx.translate(b.x, b.y);
   ctx.rotate(Math.atan2(b.vy, b.vx) + Math.PI / 2);
   ctx.globalCompositeOperation = 'lighter';
-  ctx.shadowColor = hot ? '#ffd166' : '#7fe6ff';
-  ctx.shadowBlur = hot ? 12 : 10;
-  ctx.fillStyle = hot ? '#fff0b8' : '#d8f8ff';
-  rr(-1.8, -9, 3.6, 14, 1.8);
+  ctx.fillStyle = hot ? 'rgba(255,209,102,.22)' : 'rgba(125,230,255,.22)';
+  rr(-4.6, -12, 9.2, 20, 4.6);
   ctx.fill();
-  if (hot) {
-    ctx.fillStyle = 'rgba(255,255,255,.9)';
-    rr(-1, -7, 2, 10, 1);
-    ctx.fill();
-  }
+  ctx.fillStyle = hot ? '#ffd166' : '#7fe6ff';
+  rr(-2.4, -10, 4.8, 16, 2.4);
+  ctx.fill();
+  ctx.fillStyle = '#fff';
+  rr(-1, -7, 2, 10, 1);
+  ctx.fill();
   ctx.restore();
 }
 
 function drawEnemyBullet(b) {
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
-  ctx.shadowColor = '#ff5c9a';
-  ctx.shadowBlur = 12;
-  ctx.fillStyle = 'rgba(255,140,180,.95)';
+  ctx.fillStyle = 'rgba(255,92,154,.18)';
+  ctx.beginPath();
+  ctx.arc(b.x, b.y, b.r + 5, 0, TAU);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(255,140,180,.82)';
   ctx.beginPath();
   ctx.arc(b.x, b.y, b.r, 0, TAU);
   ctx.fill();
-  ctx.fillStyle = 'rgba(255,225,238,.95)';
+  ctx.fillStyle = 'rgba(255,235,242,.95)';
   ctx.beginPath();
   ctx.arc(b.x, b.y, b.r * 0.45, 0, TAU);
   ctx.fill();
@@ -953,6 +1191,82 @@ function drawEnemy(e) {
     ctx.beginPath();
     ctx.arc(0, 0, e.r + 5 + Math.sin(time * 3 + e.phase) * 2, 0, TAU);
     ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function drawBoss(b) {
+  ctx.save();
+  ctx.translate(b.x, b.y);
+  ctx.rotate(b.tilt || 0);
+
+  for (const side of [-1, 1]) {
+    const fx = side * 44;
+    const fl = 24 + Math.sin(time * 24 + side) * 7;
+    ctx.fillStyle = 'rgba(255,120,90,.2)';
+    ctx.beginPath();
+    ctx.moveTo(fx - 10, 26);
+    ctx.lineTo(fx + 10, 26);
+    ctx.lineTo(fx, 40 + fl);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,225,150,.72)';
+    ctx.beginPath();
+    ctx.moveTo(fx - 5, 26);
+    ctx.lineTo(fx + 5, 26);
+    ctx.lineTo(fx, 30 + fl * 0.68);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  ctx.drawImage(bossSprite, -120, -120, 240, 240);
+
+  for (const side of [-1, 1]) {
+    ctx.fillStyle = 'rgba(255,209,102,' + (0.55 + Math.sin(time * 4 + side) * 0.25).toFixed(3) + ')';
+    ctx.beginPath();
+    ctx.arc(side * 71, -9, 3, 0, TAU);
+    ctx.fill();
+  }
+
+  const coreR = 11 + Math.sin(time * 5) * 1.4;
+  const core = ctx.createRadialGradient(0, -2, 1, 0, -2, coreR * 2.3);
+  core.addColorStop(0, '#fff6d8');
+  core.addColorStop(0.3, '#ffd166');
+  core.addColorStop(0.62, 'rgba(255,92,122,.85)');
+  core.addColorStop(1, 'rgba(255,92,122,0)');
+  ctx.fillStyle = core;
+  ctx.beginPath();
+  ctx.arc(0, -2, coreR * 2.3, 0, TAU);
+  ctx.fill();
+
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  ctx.arc(0, -2, 5, 0, TAU);
+  ctx.fill();
+  ctx.fillStyle = '#2a1230';
+  ctx.beginPath();
+  ctx.arc(0, -2, 2.2, 0, TAU);
+  ctx.fill();
+
+  ctx.strokeStyle = 'rgba(255,143,177,' + (0.3 + Math.sin(time * 2.4) * 0.14).toFixed(3) + ')';
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([10, 12]);
+  ctx.lineDashOffset = -time * 30;
+  ctx.beginPath();
+  ctx.arc(0, 0, 86, 0, TAU);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  if (b.flash > 0) {
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = Math.min(0.7, b.flash * 7);
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 76, 46, 0, 0, TAU);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
   }
 
   ctx.restore();
@@ -1286,36 +1600,68 @@ function drawHUD() {
   ctx.fillText('BEST ' + Math.max(G.best, G.score), 18, 76);
 
   ctx.textAlign = 'center';
-  ctx.fillStyle = 'rgba(5,9,22,.6)';
-  rr(W / 2 - 70, 8, 140, 50, 12);
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(120,200,255,.12)';
-  ctx.lineWidth = 1;
-  rr(W / 2 - 70, 8, 140, 50, 12);
-  ctx.stroke();
-
-  ctx.font = '700 10px ' + FONT;
-  ctx.fillStyle = 'rgba(150,190,240,.7)';
-  ctx.fillText('WAVE ' + G.wave, W / 2, 24);
-
-  const need = G.weaponLevel < MAX_WEAPON ? WEAPON[G.weaponLevel + 1].xp : 0;
-  const pipW = 16;
-  const gap = 4;
-  const pips = MAX_WEAPON;
-  const pipX = W / 2 - (pips * pipW + (pips - 1) * gap) / 2;
-  for (let i = 1; i <= pips; i++) {
-    const on = i <= G.weaponLevel;
-    ctx.fillStyle = on ? (i === pips ? '#ffd166' : '#7df9ff') : 'rgba(125,249,255,.16)';
-    rr(pipX + (i - 1) * (pipW + gap), 32, pipW, 5, 2.5);
+  if (G.boss) {
+    ctx.fillStyle = 'rgba(5,9,22,.72)';
+    rr(W / 2 - 130, 8, 260, 66, 14);
     ctx.fill();
+    ctx.strokeStyle = 'rgba(255,143,177,.28)';
+    ctx.lineWidth = 1;
+    rr(W / 2 - 130, 8, 260, 66, 14);
+    ctx.stroke();
+
+    ctx.font = '800 11px ' + FONT;
+    ctx.fillStyle = '#ff8fb1';
+    ctx.fillText('MOTHERSHIP', W / 2, 25);
+
+    const barX = W / 2 - 108;
+    const barY = 33;
+    const barW = 216;
+    const barH = 10;
+    ctx.fillStyle = 'rgba(255,255,255,.1)';
+    rr(barX, barY, barW, barH, 5);
+    ctx.fill();
+    const ratio = clamp(G.boss.hp / G.boss.maxHp, 0, 1);
+    if (ratio > 0) {
+      const hpGrad = ctx.createLinearGradient(barX, 0, barX + barW, 0);
+      hpGrad.addColorStop(0, '#ff5c7a');
+      hpGrad.addColorStop(0.6, '#ff8fb1');
+      hpGrad.addColorStop(1, '#ffd166');
+      const fillW = Math.max(4, barW * ratio);
+      ctx.fillStyle = hpGrad;
+      rr(barX, barY, fillW, barH, Math.min(5, fillW / 2));
+      ctx.fill();
+    }
+    ctx.font = '600 9px ' + FONT;
+    ctx.fillStyle = 'rgba(255,205,220,.72)';
+    ctx.fillText('STAGE ' + G.stage + '  ·  DREADNOUGHT', W / 2, 62);
+  } else {
+    const left = Math.max(0, G.stageGoal - G.stageKills);
+    ctx.fillStyle = 'rgba(5,9,22,.6)';
+    rr(W / 2 - 78, 8, 156, 50, 12);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(120,200,255,.12)';
+    ctx.lineWidth = 1;
+    rr(W / 2 - 78, 8, 156, 50, 12);
+    ctx.stroke();
+
+    ctx.font = '700 10px ' + FONT;
+    ctx.fillStyle = 'rgba(150,190,240,.7)';
+    ctx.fillText('STAGE ' + G.stage, W / 2, 24);
+
+    const pipW = 16;
+    const gap = 4;
+    const pips = MAX_WEAPON;
+    const pipX = W / 2 - (pips * pipW + (pips - 1) * gap) / 2;
+    for (let i = 1; i <= pips; i++) {
+      const on = i <= G.weaponLevel;
+      ctx.fillStyle = on ? (i === pips ? '#ffd166' : '#7df9ff') : 'rgba(125,249,255,.16)';
+      rr(pipX + (i - 1) * (pipW + gap), 32, pipW, 5, 2.5);
+      ctx.fill();
+    }
+    ctx.font = '600 9px ' + FONT;
+    ctx.fillStyle = 'rgba(125,249,255,.6)';
+    ctx.fillText(left > 0 ? 'BOSS IN ' + left + ' KILLS' : 'SUMMONING BOSS', W / 2, 50);
   }
-  ctx.font = '600 9px ' + FONT;
-  ctx.fillStyle = 'rgba(125,249,255,.6)';
-  ctx.fillText(
-    G.weaponLevel >= MAX_WEAPON ? 'MAX POWER' : 'NEXT ' + Math.max(0, need - G.weaponXp) + ' XP',
-    W / 2,
-    50
-  );
 
   for (let i = 0; i < G.lives; i++) {
     drawLifeIcon(W - 26 - i * 20, 76);
@@ -1388,13 +1734,14 @@ function drawMenu() {
 
   menuRow(552, 'MOVE', 'mouse / touch / WASD');
   menuRow(578, 'AUTO-FIRE', 'always on');
-  menuRow(604, 'GROW', 'kills unlock more guns');
+  menuRow(604, 'GROW', 'defeat bosses to upgrade');
   menuRow(630, 'POWER-UPS', 'rapid fire, shield & cores');
+  menuRow(656, 'BOSS', 'ends every stage');
 
   ctx.font = '600 11px ' + FONT;
   ctx.fillStyle = 'rgba(140,175,215,.45)';
-  ctx.fillText('P  pause   ·   M  mute', W / 2, 690);
-  ctx.fillText('v1.1', W / 2, 748);
+  ctx.fillText('P  pause   ·   M  mute', W / 2, 706);
+  ctx.fillText('v1.2', W / 2, 748);
   ctx.restore();
 
   drawIconButton(BTN.mute, 'sound');
@@ -1455,7 +1802,7 @@ function drawGameOver() {
   ctx.font = '600 12px ' + FONT;
   ctx.fillStyle = 'rgba(160,195,235,.7)';
   const wl = G.weaponLevel >= MAX_WEAPON ? 'MAX' : String(G.weaponLevel);
-  ctx.fillText('WAVE ' + G.wave + '   ·   WEAPON LV ' + wl, W / 2, 482);
+  ctx.fillText('STAGE ' + G.stage + '   ·   WEAPON LV ' + wl, W / 2, 482);
 
   drawButton(RETRY_BTN, 'PLAY AGAIN', true);
 
@@ -1480,6 +1827,7 @@ function draw() {
   if (G.state !== 'menu') {
     for (const u of G.pickups) drawPickup(u);
     for (const e of G.enemies) drawEnemy(e);
+    if (G.boss) drawBoss(G.boss);
     for (const b of G.ebullets) drawEnemyBullet(b);
     for (const b of G.bullets) drawBullet(b);
     if (G.player) drawPlayer(G.player);
@@ -1521,7 +1869,7 @@ requestAnimationFrame(frame);
 
 /* Small debug hook; add #debug to the URL to inspect state from the console. */
 if (location.hash === '#debug') {
-  window.__nebula = { G, startGame, gameOver, spawnEnemy, killEnemy, addWeaponXp, spawnSurge };
+  window.__nebula = { G, startGame, gameOver, spawnEnemy, killEnemy, spawnBoss, damageBoss, killBoss, spawnSurge };
 }
 
 })();
